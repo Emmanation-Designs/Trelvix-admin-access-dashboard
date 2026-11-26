@@ -1,22 +1,17 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { adminApi } from '../../services/adminApi';
-import type { DashboardMetrics, ProviderHealth } from '../../types/admin';
+import type { DashboardMetrics } from '../../types/admin';
 
 export const ExecutiveDashboard: React.FC<{ onNavigateToUsers: () => void }> = () => {
   const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
-  const [providers, setProviders] = useState<ProviderHealth[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
   const loadData = useCallback(async () => {
     try {
-      const [m, p] = await Promise.all([
-        adminApi.getMetrics(),
-        adminApi.getProviderStatus(),
-      ]);
+      const m = await adminApi.getMetrics();
       setMetrics(m);
-      setProviders(p);
     } catch (err) {
-      console.error('Failed to load metrics or provider health:', err);
+      console.error('Failed to load metrics:', err);
     } finally {
       setIsLoading(false);
     }
@@ -35,7 +30,12 @@ export const ExecutiveDashboard: React.FC<{ onNavigateToUsers: () => void }> = (
   const activeSubs = plusUsers + proUsers;
   const mrr = metrics?.estimated_mrr ?? (plusUsers * 20 + proUsers * 60);
   const capacityUsed = metrics?.daily_capacity_burn?.consumed_today ?? 0;
+  const totalAllowance = metrics?.daily_capacity_burn?.total_allowance ?? ((totalUsers || 1) * 3000);
+  const burnPct = metrics?.daily_capacity_burn?.burn_rate_pct ?? (totalAllowance > 0 ? Math.round((capacityUsed / totalAllowance) * 100) : 0);
+  
   const ttsUsed = metrics?.monthly_tts_burn?.consumed_characters ?? 0;
+  const ttsPool = metrics?.monthly_tts_burn?.total_monthly_pool ?? 1_000_000;
+  const ttsPct = ttsPool > 0 ? Math.min(100, Math.round((ttsUsed / ttsPool) * 100)) : 0;
 
   // Real feature breakdown from database
   const chatUsage = metrics?.feature_breakdown?.chat ?? 0;
@@ -120,60 +120,73 @@ export const ExecutiveDashboard: React.FC<{ onNavigateToUsers: () => void }> = (
         </div>
       </div>
 
-      {/* Bottom Row: Two Large Panels Side by Side */}
+      {/* Bottom Row: Real Database Metrics & Breakdown */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Left Panel: AI provider status */}
+        {/* Left Panel: Real Database Capacity Pool & Gateway Insights */}
         <div className="bg-white dark:bg-[#131d1a] border border-slate-200 dark:border-[#1d2c26] rounded-xl p-6">
           <h2 className="text-sm font-semibold text-slate-900 dark:text-white mb-6">
-            AI provider status
+            Capacity pool & tier telemetry
           </h2>
 
-          <div className="divide-y divide-slate-100 dark:divide-[#1d2c26]">
-            {providers.length > 0 ? (
-              providers.slice(0, 4).map((p, idx) => (
-                <div key={idx} className="py-4 flex items-center justify-between first:pt-0 last:pb-0">
-                  <div className="flex items-center gap-2.5">
-                    <span className={`w-2 h-2 rounded-full ${p.status === 'nominal' ? 'bg-[#00a86b]' : p.status === 'degraded' ? 'bg-amber-500' : 'bg-rose-500'}`} />
-                    <span className="text-xs text-slate-800 dark:text-neutral-200 font-medium">
-                      {p.provider} ({p.model_or_service})
-                    </span>
+          <div className="space-y-5">
+            {/* Daily Pool Consumption Bar */}
+            <div>
+              <div className="flex items-center justify-between text-xs mb-1.5">
+                <span className="text-slate-800 dark:text-neutral-200 font-medium">Daily AI capacity pool burn</span>
+                <span className="text-slate-600 dark:text-neutral-400 font-mono">
+                  {capacityUsed.toLocaleString()} / {totalAllowance.toLocaleString()} ({burnPct}%)
+                </span>
+              </div>
+              <div className="w-full bg-slate-100 dark:bg-[#192622] h-2 rounded-full overflow-hidden">
+                <div 
+                  className="h-full bg-[#008f5a] dark:bg-[#00a86b] rounded-full transition-all duration-300" 
+                  style={{ width: `${Math.max(1, Math.min(100, burnPct))}%` }} 
+                />
+              </div>
+            </div>
+
+            {/* Monthly TTS Speech Pool Bar */}
+            <div>
+              <div className="flex items-center justify-between text-xs mb-1.5">
+                <span className="text-slate-800 dark:text-neutral-200 font-medium">Monthly speech (TTS) pool quota</span>
+                <span className="text-slate-600 dark:text-neutral-400 font-mono">
+                  {ttsUsed.toLocaleString()} / {formatTts(ttsPool)} ({ttsPct}%)
+                </span>
+              </div>
+              <div className="w-full bg-slate-100 dark:bg-[#192622] h-2 rounded-full overflow-hidden">
+                <div 
+                  className="h-full bg-[#008f5a] dark:bg-[#00a86b] rounded-full transition-all duration-300" 
+                  style={{ width: `${Math.max(1, Math.min(100, ttsPct))}%` }} 
+                />
+              </div>
+            </div>
+
+            {/* Plan Tier Distribution Breakdown */}
+            <div className="pt-3 border-t border-slate-100 dark:border-[#1d2c26]">
+              <span className="text-xs text-slate-500 dark:text-neutral-400 font-medium block mb-3">
+                Active plan tier distribution
+              </span>
+              <div className="grid grid-cols-3 gap-3">
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0c1311] border border-slate-100 dark:border-[#22332c] text-center">
+                  <div className="text-[11px] text-slate-500 dark:text-neutral-400">Free Tier</div>
+                  <div className="text-lg font-bold text-slate-900 dark:text-white mt-0.5 font-mono">
+                    {Math.max(0, totalUsers - plusUsers - proUsers).toLocaleString()}
                   </div>
-                  <span className="text-xs text-slate-500 dark:text-neutral-400 font-mono">
-                    {p.latency_ms} ms
-                  </span>
-                  <span className={`text-xs px-2.5 py-1 rounded-md font-medium capitalize ${
-                    p.status === 'nominal'
-                      ? 'text-[#00a86b] bg-emerald-50 dark:bg-[#0c241b] border border-emerald-200 dark:border-[#153e2e]'
-                      : 'text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-[#261f0d] border border-amber-200 dark:border-[#3d3215]'
-                  }`}>
-                    {p.status === 'nominal' ? 'Operational' : p.status}
-                  </span>
                 </div>
-              ))
-            ) : (
-              <>
-                <div className="py-4 flex items-center justify-between first:pt-0">
-                  <div className="flex items-center gap-2.5">
-                    <span className="w-2 h-2 rounded-full bg-[#00a86b]" />
-                    <span className="text-xs text-slate-800 dark:text-neutral-200 font-medium">Supabase Database</span>
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0c1311] border border-slate-100 dark:border-[#22332c] text-center">
+                  <div className="text-[11px] text-slate-500 dark:text-neutral-400">Plus Tier</div>
+                  <div className="text-lg font-bold text-slate-900 dark:text-white mt-0.5 font-mono">
+                    {plusUsers.toLocaleString()}
                   </div>
-                  <span className="text-xs text-slate-500 dark:text-neutral-400 font-mono">Active</span>
-                  <span className="text-xs px-2.5 py-1 rounded-md font-medium text-[#00a86b] bg-emerald-50 dark:bg-[#0c241b] border border-emerald-200 dark:border-[#153e2e]">
-                    Operational
-                  </span>
                 </div>
-                <div className="py-4 flex items-center justify-between">
-                  <div className="flex items-center gap-2.5">
-                    <span className="w-2 h-2 rounded-full bg-[#00a86b]" />
-                    <span className="text-xs text-slate-800 dark:text-neutral-200 font-medium">Google Gemini</span>
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0c1311] border border-slate-100 dark:border-[#22332c] text-center">
+                  <div className="text-[11px] text-slate-500 dark:text-neutral-400">Pro Tier</div>
+                  <div className="text-lg font-bold text-slate-900 dark:text-white mt-0.5 font-mono">
+                    {proUsers.toLocaleString()}
                   </div>
-                  <span className="text-xs text-slate-500 dark:text-neutral-400 font-mono">212 ms</span>
-                  <span className="text-xs px-2.5 py-1 rounded-md font-medium text-[#00a86b] bg-emerald-50 dark:bg-[#0c241b] border border-emerald-200 dark:border-[#153e2e]">
-                    Operational
-                  </span>
                 </div>
-              </>
-            )}
+              </div>
+            </div>
           </div>
         </div>
 

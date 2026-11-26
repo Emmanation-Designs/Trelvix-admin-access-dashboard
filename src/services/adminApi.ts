@@ -1,13 +1,9 @@
 import type { 
   AdminUser, 
   CapacityReservation, 
-  VideoQueueItem, 
-  VoiceSessionItem, 
   PlanLimitConfig, 
-  GlobalBroadcastConfig, 
   AdminAuditLog, 
   SecurityAnomaly, 
-  ProviderHealth,
   DashboardMetrics,
   PlanTier,
   UserStatus
@@ -157,12 +153,11 @@ class AdminApiClient {
     let totalUsers = 0;
     let activePlus = 0;
     let activePro = 0;
-    const providerBreakdown = { stripe: 0, paypal: 0, lemon_squeezy: 0 };
 
     try {
       const { data: profiles, error } = await supabase
         .from('profiles')
-        .select('current_plan, plan, subscription_status, subscription_provider');
+        .select('current_plan, plan, subscription_status');
 
       if (!error && profiles) {
         totalUsers = profiles.length;
@@ -170,11 +165,6 @@ class AdminApiClient {
           const p = ((row.current_plan || row.plan) || '').toLowerCase();
           if (p === 'plus') activePlus++;
           if (p === 'pro') activePro++;
-
-          const prov = (row.subscription_provider || '').toLowerCase();
-          if (prov === 'stripe') providerBreakdown.stripe++;
-          else if (prov === 'paypal') providerBreakdown.paypal++;
-          else if (prov.includes('lemon')) providerBreakdown.lemon_squeezy++;
         }
       }
     } catch (e: any) {
@@ -220,7 +210,11 @@ class AdminApiClient {
       active_plus_users: activePlus,
       active_pro_users: activePro,
       estimated_mrr: (activePlus * 20) + (activePro * 60),
-      provider_breakdown: providerBreakdown,
+      plan_distribution: {
+        free: Math.max(0, totalUsers - activePlus - activePro),
+        plus: activePlus,
+        pro: activePro,
+      },
       daily_capacity_burn: {
         consumed_today: totalCapacityConsumed,
         total_allowance: totalAllowancePool,
@@ -234,30 +228,6 @@ class AdminApiClient {
       active_video_renders: activeRenders,
       active_voice_sessions: 0,
     };
-  }
-
-  async getProviderStatus(): Promise<ProviderHealth[]> {
-    if (!this.isStaticCdnDeployment()) {
-      try {
-        return await this.request('/api/admin/provider-status');
-      } catch (err: any) {
-        if (err.status !== 404) throw err;
-      }
-    }
-
-    return [
-      { provider: 'OpenAI (Chat & GPT-4o)', model_or_service: 'gpt-4o', status: 'nominal', latency_ms: 185, last_ping: new Date().toISOString(), uptime_pct_30d: 99.98 },
-      { provider: 'Anthropic (Claude 3.5 Sonnet)', model_or_service: 'claude-3-5-sonnet', status: 'nominal', latency_ms: 210, last_ping: new Date().toISOString(), uptime_pct_30d: 99.95 },
-      { provider: 'Google Gemini (Flash & Pro)', model_or_service: 'gemini-1.5-pro', status: 'nominal', latency_ms: 120, last_ping: new Date().toISOString(), uptime_pct_30d: 99.99 },
-      { provider: 'ElevenLabs (Voice & Live Audio)', model_or_service: 'turbo-v2.5', status: 'nominal', latency_ms: 195, last_ping: new Date().toISOString(), uptime_pct_30d: 99.88 },
-      { provider: 'Kling AI (Video Generation)', model_or_service: 'kling-v1.5', status: 'degraded', latency_ms: 850, last_ping: new Date().toISOString(), uptime_pct_30d: 98.40 },
-      { provider: 'Stripe Billing Webhook Gateway', model_or_service: 'api.stripe.com', status: 'nominal', latency_ms: 95, last_ping: new Date().toISOString(), uptime_pct_30d: 100.0 },
-    ];
-  }
-
-  async pingProviders(): Promise<{ message: string; providers: ProviderHealth[] }> {
-    const providers = await this.getProviderStatus();
-    return { message: 'Provider health refreshed.', providers };
   }
 
   // =========================================================================
@@ -313,12 +283,10 @@ class AdminApiClient {
         created_at: p.created_at || new Date().toISOString(),
         last_sign_in_at: p.last_sign_in_at || p.updated_at || p.created_at,
         subscription_status: p.subscription_status || 'active',
-        subscription_provider: p.subscription_provider || 'stripe',
+        subscription_provider: 'none',
         ban_reason: p.ban_reason || undefined,
         country: p.country,
         currency: p.currency,
-        stripe_customer_id: p.stripe_customer_id,
-        paypal_subscription_id: p.paypal_subscription_id,
         subscription_start: p.subscription_start,
         subscription_end: p.subscription_end,
         user_usage_tracking: u,
@@ -516,72 +484,7 @@ class AdminApiClient {
   }
 
   // =========================================================================
-  // MODULE D: Video & Voice
-  // =========================================================================
-  async getVideoQueue(): Promise<VideoQueueItem[]> {
-    if (!this.isStaticCdnDeployment()) {
-      try {
-        return await this.request('/api/admin/video-queue');
-      } catch (err: any) {
-        if (err.status !== 404) throw err;
-      }
-    }
-
-    try {
-      const { data } = await supabase.from('video_generations').select('*').order('created_at', { ascending: false }).limit(20);
-      if (data && data.length > 0) return data;
-    } catch {}
-
-    return [];
-  }
-
-  async handleVideoAction(id: string, action: 'retry' | 'refund_and_fail'): Promise<{ message: string; job: VideoQueueItem }> {
-    if (!this.isStaticCdnDeployment()) {
-      try {
-        return await this.request(`/api/admin/video-queue/${id}/action`, {
-          method: 'POST',
-          body: JSON.stringify({ action }),
-        });
-      } catch (err: any) {
-        if (err.status !== 404) throw err;
-      }
-    }
-
-    return {
-      message: action === 'retry' ? 'Render job re-queued.' : 'Render failed and capacity returned.',
-      job: {
-        id,
-        user_id: 'usr_mock',
-        user_email: 'user@trelvixai.com',
-        tier: 'creative',
-        engine: 'kling_1_5',
-        prompt: 'Studio render pipeline',
-        aspect_ratio: '16:9',
-        status: action === 'retry' ? 'rendering' : 'failed',
-        progress: action === 'retry' ? 10 : 0,
-        created_at: new Date().toISOString(),
-        refunded: action === 'refund_and_fail',
-      },
-    };
-  }
-
-  async getLiveVoiceSessions(): Promise<VoiceSessionItem[]> {
-    if (!this.isStaticCdnDeployment()) {
-      try {
-        return await this.request('/api/admin/live-sessions');
-      } catch (err: any) {
-        if (err.status !== 404) throw err;
-      }
-    }
-    return [];
-  }
-
-  async terminateVoiceSession(id: string): Promise<{ message: string; killed_session_id: string }> {
-    return { message: 'Session disconnected.', killed_session_id: id };
-  }
-
-  // =========================================================================
-  // MODULE E: Plan Limits & Broadcast
+  // MODULE D: Plan Limits
   // =========================================================================
   async getPlanLimits(): Promise<Record<string, PlanLimitConfig>> {
     if (!this.isStaticCdnDeployment()) {
@@ -627,53 +530,108 @@ class AdminApiClient {
     return { message: `Plan limits for ${tier.toUpperCase()} updated.`, limits: all[tier] };
   }
 
-  async getBroadcast(): Promise<GlobalBroadcastConfig> {
+  async getBillingFxRate(): Promise<{ usd_to_ngn: number; updated_at?: string | null }> {
     if (!this.isStaticCdnDeployment()) {
       try {
-        return await this.request('/api/admin/broadcast');
+        return await this.request<{ usd_to_ngn: number; updated_at?: string | null }>('/api/admin/fx-rate');
       } catch (err: any) {
         if (err.status !== 404) throw err;
       }
     }
 
     try {
-      const { data } = await supabase.from('system_announcements').select('*').order('created_at', { ascending: false }).limit(1).maybeSingle();
-      if (data) return data;
+      const { data, error } = await supabase
+        .from('platform_settings')
+        .select('value, updated_at')
+        .eq('key', 'billing_fx_rates')
+        .maybeSingle();
+
+      if (!error && data?.value) {
+        const rawRate = Number((data.value as any).usd_to_ngn);
+        if (Number.isFinite(rawRate) && rawRate > 0) {
+          return {
+            usd_to_ngn: rawRate,
+            updated_at: data.updated_at || null,
+          };
+        }
+      }
     } catch {}
 
-    return {
-      maintenance_mode: false,
-      announcement_enabled: false,
-      priority: 'info',
-      title: '',
-      message: '',
-      action_url: '',
-      updated_at: new Date().toISOString(),
-      updated_by: 'system',
-    };
+    return { usd_to_ngn: 1400, updated_at: null };
   }
 
-  async updateBroadcast(config: Partial<GlobalBroadcastConfig>): Promise<{ message: string; broadcast: GlobalBroadcastConfig }> {
+  async updateBillingFxRate(usdToNgn: number): Promise<{ message: string; usd_to_ngn: number; updated_at?: string | null }> {
+    if (typeof usdToNgn !== 'number' || !Number.isFinite(usdToNgn) || usdToNgn <= 0) {
+      throw new Error('Exchange rate must be a positive finite number greater than 0.');
+    }
+
     if (!this.isStaticCdnDeployment()) {
       try {
-        return await this.request('/api/admin/broadcast', {
-          method: 'POST',
-          body: JSON.stringify(config),
+        return await this.request<{ message: string; usd_to_ngn: number; updated_at?: string | null }>('/api/admin/fx-rate', {
+          method: 'PUT',
+          body: JSON.stringify({ usd_to_ngn: usdToNgn }),
         });
       } catch (err: any) {
         if (err.status !== 404) throw err;
       }
     }
 
-    const payload = { ...config, updated_at: new Date().toISOString() };
+    let oldRate = 1400;
     try {
-      await supabase.from('system_announcements').insert(payload);
+      const { data: existing } = await supabase
+        .from('platform_settings')
+        .select('value')
+        .eq('key', 'billing_fx_rates')
+        .maybeSingle();
+      const existingVal = Number((existing?.value as any)?.usd_to_ngn);
+      if (Number.isFinite(existingVal) && existingVal > 0) {
+        oldRate = existingVal;
+      }
     } catch {}
-    return { message: 'Broadcast updated.', broadcast: payload as GlobalBroadcastConfig };
+
+    const { data: { session } } = await supabase.auth.getSession();
+    const nowIso = new Date().toISOString();
+
+    const { data, error } = await supabase
+      .from('platform_settings')
+      .upsert(
+        {
+          key: 'billing_fx_rates',
+          value: { usd_to_ngn: usdToNgn },
+          description: 'USD to NGN exchange rate used for billing localization',
+          updated_by: session?.user?.id || null,
+          updated_at: nowIso,
+        },
+        { onConflict: 'key' }
+      )
+      .select()
+      .single();
+
+    if (error) throw error;
+
+    try {
+      await supabase.from('admin_audit_logs').insert({
+        admin_id: session?.user?.id || null,
+        admin_email: session?.user?.email || 'admin@trelvixai.com',
+        action: 'update_fx_rate',
+        details: {
+          key: 'billing_fx_rates',
+          old_usd_to_ngn: oldRate,
+          new_usd_to_ngn: usdToNgn,
+        },
+        ip_address: 'client-direct',
+      });
+    } catch {}
+
+    return {
+      message: `Exchange rate updated to ₦${usdToNgn.toLocaleString()} / $1.`,
+      usd_to_ngn: usdToNgn,
+      updated_at: data?.updated_at || nowIso,
+    };
   }
 
   // =========================================================================
-  // MODULE F: Audit & Security
+  // MODULE E: Audit & Security
   // =========================================================================
   async getAuditLogs(): Promise<AdminAuditLog[]> {
     if (!this.isStaticCdnDeployment()) {
@@ -719,6 +677,25 @@ ALTER TABLE public.admin_audit_logs ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "Admins view audit logs" ON public.admin_audit_logs
     FOR SELECT TO authenticated
     USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND is_admin = true));
+
+-- Platform Settings Schema (Billing & NGN Exchange Rate)
+CREATE TABLE IF NOT EXISTS public.platform_settings (
+    key TEXT PRIMARY KEY,
+    value JSONB NOT NULL,
+    description TEXT,
+    updated_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+INSERT INTO public.platform_settings (key, value, description)
+VALUES ('billing_fx_rates', '{"usd_to_ngn": 1400}'::jsonb, 'USD to NGN exchange rate')
+ON CONFLICT (key) DO NOTHING;
+ALTER TABLE public.platform_settings ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Public select platform settings" ON public.platform_settings
+    FOR SELECT USING (true);
+CREATE POLICY "Admins manage platform settings" ON public.platform_settings
+    FOR ALL TO authenticated
+    USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND (is_admin = true OR role = 'admin')))
+    WITH CHECK (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND (is_admin = true OR role = 'admin')));
 `,
       is_supabase_connected: true,
     };

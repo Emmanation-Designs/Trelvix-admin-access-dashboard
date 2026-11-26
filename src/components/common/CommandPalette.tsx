@@ -70,7 +70,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     { id: 'dashboard', label: 'Overview' },
     { id: 'users', label: 'Users (User Directory)' },
     { id: 'reservations', label: 'Capacity Audit' },
-    { id: 'studio', label: 'Video & Live' },
     { id: 'config', label: 'Plan Limits' },
     { id: 'security', label: 'Audit Logs' },
   ];

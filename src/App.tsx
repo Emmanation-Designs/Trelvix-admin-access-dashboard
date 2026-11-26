@@ -7,7 +7,6 @@ import { AdminLayout } from './components/layout/AdminLayout';
 import { ExecutiveDashboard } from './components/dashboard/ExecutiveDashboard';
 import { UserManagementView } from './components/users/UserManagementView';
 import { ReservationAuditView } from './components/reservations/ReservationAuditView';
-import { VideoQueueAndVoiceView } from './components/studio/VideoQueueAndVoiceView';
 import { PlanLimitsAndBroadcastView } from './components/config/PlanLimitsAndBroadcastView';
 import { AuditLogsAndAnomaliesView } from './components/security/AuditLogsAndAnomaliesView';
 import { CommandPalette } from './components/common/CommandPalette';
@@ -62,10 +61,6 @@ function AdminPortalContent() {
 
         {activeTab === 'reservations' && (
           <ReservationAuditView />
-        )}
-
-        {activeTab === 'studio' && (
-          <VideoQueueAndVoiceView />
         )}
 
         {activeTab === 'config' && (

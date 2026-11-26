@@ -379,9 +379,9 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                 </div>
               </div>
 
-              {/* Stripe / PayPal Subtitle */}
+              {/* User Tier & Status */}
               <p className="text-xs text-slate-500 dark:text-neutral-400 truncate">
-                Stripe {activeUser.stripe_customer_id || 'None'} · PayPal {activeUser.paypal_subscription_id || 'None'}
+                Plan: <span className="font-medium text-slate-800 dark:text-neutral-200 capitalize">{activeUser.plan || activeUser.current_plan || 'free'}</span> · Status: <span className="font-medium text-slate-800 dark:text-neutral-200 capitalize">{activeUser.status || 'active'}</span>
               </p>
 
               {/* Feature Capacity Usage Progress Bars */}

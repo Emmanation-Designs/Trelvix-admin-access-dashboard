@@ -399,9 +399,7 @@ function normalizeUserData(p: any): AdminUser {
     current_plan: currentPlan,
     plan: currentPlan,
     subscription_status: p.subscription_status || 'active',
-    subscription_provider: p.subscription_provider || 'none',
-    stripe_customer_id: p.stripe_customer_id || null,
-    paypal_subscription_id: p.paypal_subscription_id || null,
+    subscription_provider: 'none',
     usage: {
       chat_today: Number(usageRecord?.chat_today) || 0,
       image_generation_today: Number(usageRecord?.image_generation_today) || 0,
@@ -436,23 +434,17 @@ app.get('/api/admin/metrics', requireAdmin, async (req: AuthenticatedRequest, re
     // 2. Active Plus & Pro subscribers
     let activePlus = 0;
     let activePro = 0;
-    const providerBreakdown = { stripe: 0, paypal: 0, lemon_squeezy: 0 };
 
     try {
       const { data: subscriberRows, error: subError } = await sb
         .from('profiles')
-        .select('current_plan, plan, subscription_status, subscription_provider');
+        .select('current_plan, plan, subscription_status');
 
       if (!subError && subscriberRows) {
         for (const row of subscriberRows) {
           const p = ((row.current_plan || row.plan) || '').toLowerCase();
           if (p === 'plus') activePlus++;
           if (p === 'pro') activePro++;
-
-          const prov = (row.subscription_provider || '').toLowerCase();
-          if (prov === 'stripe') providerBreakdown.stripe++;
-          else if (prov === 'paypal') providerBreakdown.paypal++;
-          else if (prov === 'lemon_squeezy' || prov === 'lemonsqueezy') providerBreakdown.lemon_squeezy++;
         }
       }
     } catch (e: any) {
@@ -523,7 +515,11 @@ app.get('/api/admin/metrics', requireAdmin, async (req: AuthenticatedRequest, re
       active_plus_users: activePlus,
       active_pro_users: activePro,
       estimated_mrr: estimatedMrr,
-      provider_breakdown: providerBreakdown,
+      plan_distribution: {
+        free: Math.max(0, totalUsers - activePlus - activePro),
+        plus: activePlus,
+        pro: activePro,
+      },
       daily_capacity_burn: {
         consumed_today: totalCapacityConsumed,
         total_allowance: totalAllowancePool,
@@ -546,7 +542,7 @@ app.get('/api/admin/metrics', requireAdmin, async (req: AuthenticatedRequest, re
       active_plus_users: 0,
       active_pro_users: 0,
       estimated_mrr: 0,
-      provider_breakdown: { stripe: 0, paypal: 0, lemon_squeezy: 0 },
+      plan_distribution: { free: 0, plus: 0, pro: 0 },
       daily_capacity_burn: { consumed_today: 0, total_allowance: 3000, burn_rate_pct: 0 },
       monthly_tts_burn: { consumed_characters: 0, total_monthly_pool: 1000000 },
       active_video_renders: 0,
@@ -1343,6 +1339,105 @@ app.put('/api/admin/plan-limits', requireAdmin, async (req: AuthenticatedRequest
   }
 });
 
+// Billing & NGN Exchange Rate (public.platform_settings)
+app.get('/api/admin/fx-rate', requireAdmin, async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  try {
+    const sb = getSupabaseAdmin();
+    const { data, error } = await sb
+      .from('platform_settings')
+      .select('value, updated_at, updated_by')
+      .eq('key', 'billing_fx_rates')
+      .maybeSingle();
+
+    if (error) {
+      console.warn('[FX Rate] Notice querying platform_settings, returning default 1400:', error.message);
+      res.json({ usd_to_ngn: 1400, updated_at: null });
+      return;
+    }
+
+    const rawRate = Number((data?.value as any)?.usd_to_ngn);
+    const usdToNgn = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 1400;
+
+    res.json({
+      usd_to_ngn: usdToNgn,
+      updated_at: data?.updated_at || null,
+    });
+  } catch (err: any) {
+    console.warn('[FX Rate] Unexpected notice querying platform_settings, returning default 1400:', err.message);
+    res.json({ usd_to_ngn: 1400, updated_at: null });
+  }
+});
+
+app.put('/api/admin/fx-rate', requireAdmin, async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  const rawInput = req.body?.usd_to_ngn ?? req.body?.usdToNgn;
+  const parsedRate = typeof rawInput === 'number' ? rawInput : Number(rawInput);
+
+  if (typeof parsedRate !== 'number' || !Number.isFinite(parsedRate) || parsedRate <= 0) {
+    res.status(400).json({ error: 'Exchange rate must be a positive finite number greater than 0.' });
+    return;
+  }
+
+  try {
+    const sb = getSupabaseAdmin();
+
+    // Fetch existing rate for audit trail
+    let oldRate: number = 1400;
+    try {
+      const { data: existing } = await sb
+        .from('platform_settings')
+        .select('value')
+        .eq('key', 'billing_fx_rates')
+        .maybeSingle();
+      const existingVal = Number((existing?.value as any)?.usd_to_ngn);
+      if (Number.isFinite(existingVal) && existingVal > 0) {
+        oldRate = existingVal;
+      }
+    } catch {}
+
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    const safeUpdatedBy = req.adminUser?.id && uuidRegex.test(req.adminUser.id) ? req.adminUser.id : null;
+    const nowIso = new Date().toISOString();
+
+    const { data, error } = await sb
+      .from('platform_settings')
+      .upsert(
+        {
+          key: 'billing_fx_rates',
+          value: { usd_to_ngn: parsedRate },
+          description: 'USD to NGN exchange rate used for billing localization',
+          updated_by: safeUpdatedBy,
+          updated_at: nowIso,
+        },
+        { onConflict: 'key' }
+      )
+      .select()
+      .single();
+
+    if (error) throw error;
+
+    await logAdminAction(
+      req.adminUser!.id,
+      req.adminUser!.email,
+      'update_fx_rate',
+      {
+        key: 'billing_fx_rates',
+        old_usd_to_ngn: oldRate,
+        new_usd_to_ngn: parsedRate,
+      },
+      undefined,
+      req.ip
+    );
+
+    res.json({
+      message: `Exchange rate updated to ₦${parsedRate.toLocaleString()} / $1.`,
+      usd_to_ngn: parsedRate,
+      updated_at: data?.updated_at || nowIso,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: 'Failed to update exchange rate in database: ' + err.message });
+  }
+});
+
 // Global Broadcast
 app.get('/api/admin/broadcast', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
   try {
@@ -1454,6 +1549,29 @@ CREATE POLICY "Admins view audit logs" ON public.admin_audit_logs
 
 CREATE POLICY "Service role manages audit logs" ON public.admin_audit_logs
     FOR ALL TO service_role USING (true) WITH CHECK (true);
+
+-- Platform Settings Schema (Billing & NGN Exchange Rate)
+CREATE TABLE IF NOT EXISTS public.platform_settings (
+    key TEXT PRIMARY KEY,
+    value JSONB NOT NULL,
+    description TEXT,
+    updated_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+INSERT INTO public.platform_settings (key, value, description)
+VALUES ('billing_fx_rates', '{"usd_to_ngn": 1400}'::jsonb, 'USD to NGN exchange rate')
+ON CONFLICT (key) DO NOTHING;
+
+ALTER TABLE public.platform_settings ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Public select platform settings" ON public.platform_settings
+    FOR SELECT USING (true);
+
+CREATE POLICY "Admins manage platform settings" ON public.platform_settings
+    FOR ALL TO authenticated
+    USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND (is_admin = true OR role = 'admin')))
+    WITH CHECK (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND (is_admin = true OR role = 'admin')));
 `;
   res.json({ sql, is_supabase_connected: Boolean(supabaseAdmin) });
 });

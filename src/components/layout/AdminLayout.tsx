@@ -42,13 +42,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     }
   }, [isDarkMode]);
 
-  // Exact 6 navigation items from the uploaded screenshots
+  // Exact 5 real database-backed navigation items
   const navItems = [
     { id: 'dashboard', label: 'Overview', pageTitle: 'Overview' },
     { id: 'users', label: 'Users', pageTitle: 'User Directory' },
     { id: 'reservations', label: 'Capacity Audit', pageTitle: 'Capacity Audit' },
-    { id: 'studio', label: 'Video & Live', pageTitle: 'Video & Live Queues' },
-    { id: 'config', label: 'Plan Limits', pageTitle: 'Plan Limits' },
+    { id: 'config', label: 'Plan Limits', pageTitle: 'Plan Limits & Tier Configuration' },
     { id: 'security', label: 'Audit Logs', pageTitle: 'Audit Logs' },
   ];
 

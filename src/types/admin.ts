@@ -1,7 +1,7 @@
 export type UserRole = 'user' | 'admin' | 'super_admin';
 export type PlanTier = 'free' | 'plus' | 'pro';
 export type UserStatus = 'active' | 'suspended' | 'banned';
-export type SubscriptionProvider = 'stripe' | 'paypal' | 'lemon_squeezy' | 'none';
+export type SubscriptionProvider = 'none' | 'manual' | 'enterprise';
 
 export interface UserUsageTracking {
   daily_ai_capacity_used?: number;
@@ -25,9 +25,7 @@ export interface AdminUser {
   current_plan: PlanTier;
   plan?: PlanTier;
   subscription_status: 'active' | 'canceled' | 'past_due' | 'suspended' | 'none' | string;
-  subscription_provider: SubscriptionProvider;
-  stripe_customer_id?: string;
-  paypal_subscription_id?: string;
+  subscription_provider?: SubscriptionProvider;
   subscription_start?: string;
   subscription_end?: string;
   user_usage_tracking?: UserUsageTracking | UserUsageTracking[] | null;
@@ -155,10 +153,10 @@ export interface DashboardMetrics {
   active_plus_users: number;
   active_pro_users: number;
   estimated_mrr: number;
-  provider_breakdown: {
-    stripe: number;
-    paypal: number;
-    lemon_squeezy: number;
+  plan_distribution?: {
+    free: number;
+    plus: number;
+    pro: number;
   };
   daily_capacity_burn: {
     consumed_today: number;
